@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aplikasi Pengolahan Citra_UAS</title>
+<style>
+:root{--bg:#fff7ed;--card:#ffffff;--ink:#7c2d12;--ac:#ea580c;--mut:#9a3412;--bd:#fed7aa}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 Georgia,"Times New Roman",serif;background:var(--bg);color:var(--ink)}
+header{padding:18px 24px;background:var(--ink);color:#ffffff}
+h1{margin:0;font-size:22px;font-weight:600}
+header p{margin:2px 0 0;font:13px system-ui,sans-serif;opacity:.75}
+main{max-width:1200px;margin:auto;padding:16px;font-family:system-ui,sans-serif}
+.panel{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:12px 14px;margin-bottom:12px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.tabs button{padding:8px 14px;border:1px solid var(--bd);background:#fff;border-radius:4px;cursor:pointer;font:inherit}
+.tabs button.on{background:var(--ac);color:#fff;border-color:var(--ac)}
+label{display:inline-block;margin:4px 14px 4px 0}
+input[type=range]{vertical-align:middle}
+select,input[type=file]{padding:4px;font:inherit}
+.eq{font:13px ui-monospace,Consolas,monospace;color:var(--mut);margin-top:6px}
+#out{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:10px}
+.card h3{margin:0 0 6px;font-size:14px}
+.card canvas{width:100%;display:block;background:repeating-conic-gradient(#ddd 0 25%,#f5f5f5 0 50%) 0 0/12px 12px;margin-bottom:6px}
+.card canvas.h{background:#fafafa;border:1px solid var(--bd)}
+.st{font-size:12px;color:var(--mut)}
+.msg{padding:20px;color:var(--mut)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Aplikasi Pengolahan Citra_UAS</h1>
+  <p>Konversi warna, operasi piksel, histogram, transformasi geometri, dan perbaikan citra</p>
+</header>
+<main>
+  <div class="panel">
+    <label>Citra 1 (utama): <input type="file" id="fa" accept="image/*"></label>
+    <label>Citra 2 (untuk aritmetika, logika, matching): <input type="file" id="fb" accept="image/*"></label>
+    <label>Tampilan histogram:
+      <select id="hm">
+        <option value="gray">Grayscale</option>
+        <option value="rgb">RGB</option>
+        <option value="norm">Ternormalisasi</option>
+      </select>
+    </label>
+  </div>
+  <div class="tabs" id="tabs"></div>
+  <div class="panel">
+    <label>Metode: <select id="op"></select></label>
+    <span id="ps"></span>
+    <div class="eq" id="eq"></div>
+  </div>
+  <div id="out"><div class="msg">Unggah Citra 1 untuk memulai.</div></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const cl = v => v < 0 ? 0 : v > 255 ? 255 : v | 0;
+const Y = (r, g, b) => .299 * r + .587 * g + .114 * b;
+let A = null, B = null;
+
+
+function load(file, cb) {
+  const im = new Image();
+  im.onload = () => {
+    const s = Math.min(1, 400 / Math.max(im.width, im.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(im.width * s); c.height = Math.round(im.height * s);
+    c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+    cb(c); run();
+  };
+  im.src = URL.createObjectURL(file);
+}
+$('fa').onchange = e => e.target.files[0] && load(e.target.files[0], c => A = c);
+$('fb').onchange = e => e.target.files[0] && load(e.target.files[0], c => B = c);
+const getA = () => A.getContext('2d').getImageData(0, 0, A.width, A.height);
+function getB() {
+  const c = document.createElement('canvas'); c.width = A.width; c.height = A.height;
+  const x = c.getContext('2d'); x.drawImage(B, 0, 0, A.width, A.height);
+  return x.getImageData(0, 0, A.width, A.height);
+}
+
+
+function map(s, f) {
+  const o = new ImageData(s.width, s.height), d = s.data, e = o.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const v = f(d[i], d[i + 1], d[i + 2], i);
+    e[i] = cl(v[0]); e[i + 1] = cl(v[1]); e[i + 2] = cl(v[2]); e[i + 3] = 255;
+  }
+  return o;
+}
+const two = (s, t, f) => map(s, (r, g, b, i) => [f(r, t.data[i]), f(g, t.data[i + 1]), f(b, t.data[i + 2])]);
+const g3 = s => map(s, (r, g, b) => { const y = Y(r, g, b); return [y, y, y]; });
+const gray = (s, f) => map(s, (r, g, b) => { const v = f(Y(r, g, b)); return [v, v, v]; });
+const ch = (s, f, k) => map(s, (r, g, b) => { const v = f(r, g, b)[k]; return [v, v, v]; });
+
+function hsv(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = d == 0 ? 0 : mx == r ? ((g - b) / d) % 6 : mx == g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h *= 60; if (h < 0) h += 360;
+  return [h / 360 * 255, (mx ? d / mx : 0) * 255, mx * 255];
+}
+const ycc = (r, g, b) => [Y(r, g, b), 128 - .168736 * r - .331264 * g + .5 * b, 128 + .5 * r - .418688 * g - .081312 * b];
+
+
+function hist(s, k) {
+  const h = new Array(256).fill(0), d = s.data;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] == 0) continue;
+    h[k == 3 ? Math.round(Y(d[i], d[i + 1], d[i + 2])) : d[i + k]]++;
+  }
+  return h;
+}
+function cdf(s, k) {
+  const h = hist(s, k); let a = 0; const t = h.reduce((p, q) => p + q, 0) || 1;
+  return h.map(v => (a += v) / t);
+}
+function stretch(s, pc) {
+  const t = s.width * s.height;
+  const L = [0, 1, 2].map(k => {
+    const h = hist(s, k); let a = 0, lo = 0, hi = 255;
+    while (lo < 255 && (a += h[lo]) <= t * pc / 100) lo++;
+    a = 0; while (hi > 0 && (a += h[hi]) <= t * pc / 100) hi--;
+    return [lo, Math.max(hi, lo + 1)];
+  });
+  return map(s, (r, g, b) => [r, g, b].map((v, k) => (v - L[k][0]) * 255 / (L[k][1] - L[k][0])));
+}
+function match(s, t) {
+  const L = [0, 1, 2].map(k => {
+    const a = cdf(s, k), b = cdf(t, k), m = []; let j = 0;
+    for (let i = 0; i < 256; i++) { while (j < 255 && b[j] < a[i]) j++; m[i] = j; }
+    return m;
+  });
+  return map(s, (r, g, b) => [L[0][r], L[1][g], L[2][b]]);
+}
+function heq(s) {
+  const h = hist(s, 3), t = s.width * s.height, m = []; let a = 0;
+  for (let i = 0; i < 256; i++) { a += h[i]; m[i] = 255 * a / t; }
+  return map(s, (r, g, b) => { const y = Y(r, g, b), d = m[Math.round(y)] - y; return [r + d, g + d, b + d]; });
+}
+const gamma = (s, p) => map(s, (r, g, b) => [r, g, b].map(v => 255 * p.c * Math.pow(v / 255, p.g)));
+
+
+function adapt(s, n, C) {
+  const w = s.width, h = s.height, d = s.data, I = new Float64Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    I[(y + 1) * (w + 1) + x + 1] = Y(d[i], d[i + 1], d[i + 2]) + I[y * (w + 1) + x + 1] + I[(y + 1) * (w + 1) + x] - I[y * (w + 1) + x];
+  }
+  const r = n >> 1;
+  return map(s, (R, G, Bl, i) => {
+    const p = i / 4, x = p % w, y = (p / w) | 0;
+    const x0 = Math.max(0, x - r), y0 = Math.max(0, y - r), x1 = Math.min(w, x + r + 1), y1 = Math.min(h, y + r + 1);
+    const m = (I[y1 * (w + 1) + x1] - I[y0 * (w + 1) + x1] - I[y1 * (w + 1) + x0] + I[y0 * (w + 1) + x0]) / ((x1 - x0) * (y1 - y0));
+    const v = Y(R, G, Bl) > m - C ? 255 : 0;
+    return [v, v, v];
+  });
+}
+
+
+function geo(s, f) {
+  const w = s.width, h = s.height, t = document.createElement('canvas'), o = document.createElement('canvas');
+  t.width = o.width = w; t.height = o.height = h;
+  t.getContext('2d').putImageData(s, 0, 0);
+  const x = o.getContext('2d'); f(x, w, h); x.drawImage(t, 0, 0);
+  return x.getImageData(0, 0, w, h);
+}
+
+
+const QM = [16,11,10,16,24,40,51,61,12,12,14,19,26,58,60,55,14,13,16,24,40,57,69,56,14,17,22,29,51,87,80,62,18,22,37,56,68,109,103,77,24,35,55,64,81,104,113,92,49,64,78,87,103,121,120,101,72,92,95,98,112,100,103,99];
+const CT = [...Array(8)].map((_, u) => [...Array(8)].map((_, x) => (u ? .5 : Math.SQRT1_2 / 2) * Math.cos((2 * x + 1) * u * Math.PI / 16)));
+function jpeg(s, q) {
+  const w = s.width, h = s.height, sc = q < 50 ? 5000 / q : 200 - 2 * q;
+  const Q = QM.map(v => Math.max(1, Math.floor((v * sc + 50) / 100)));
+  const g = new Float64Array(w * h), o = new Float64Array(w * h), cnt = {}; let n = 0;
+  for (let i = 0; i < w * h; i++) g[i] = Math.round(Y(s.data[i * 4], s.data[i * 4 + 1], s.data[i * 4 + 2]));
+  for (let by = 0; by < h; by += 8) for (let bx = 0; bx < w; bx += 8) {
+    const f = new Float64Array(64), t = new Float64Array(64), F = new Float64Array(64);
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) f[y * 8 + x] = g[Math.min(h - 1, by + y) * w + Math.min(w - 1, bx + x)] - 128;
+    for (let y = 0; y < 8; y++) for (let u = 0; u < 8; u++) { let a = 0; for (let x = 0; x < 8; x++) a += f[y * 8 + x] * CT[u][x]; t[y * 8 + u] = a; }
+    for (let v = 0; v < 8; v++) for (let u = 0; u < 8; u++) {
+      let a = 0; for (let y = 0; y < 8; y++) a += t[y * 8 + u] * CT[v][y];
+      const k = Math.round(a / Q[v * 8 + u]); F[v * 8 + u] = k * Q[v * 8 + u]; cnt[k] = (cnt[k] || 0) + 1; n++;
+    }
+    for (let y = 0; y < 8; y++) for (let u = 0; u < 8; u++) { let a = 0; for (let v = 0; v < 8; v++) a += F[v * 8 + u] * CT[v][y]; t[y * 8 + u] = a; }
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+      let a = 0; for (let u = 0; u < 8; u++) a += t[y * 8 + u] * CT[u][x];
+      if (by + y < h && bx + x < w) o[(by + y) * w + bx + x] = a + 128;
+    }
+  }
+  let H = 0; for (const k in cnt) { const p = cnt[k] / n; H -= p * Math.log2(p); }
+  return { g, o, bytes: H * n / 8 };
+}
+function rle(g, w) {  
+  let runs = 0, p = -1, c = 0;
+  for (let i = 0; i < g.length; i++) { if (i % w == 0 || g[i] != p || c == 255) { runs++; p = g[i]; c = 0; } c++; }
+  return runs * 2;
+}
+const fg = (a, w, h) => { const o = new ImageData(w, h); for (let i = 0; i < w * h; i++) { const v = cl(Math.round(a[i])); o.data.set([v, v, v, 255], i * 4); } return o; };
+function compare(s, p) {
+  const w = s.width, h = s.height, N = w * h, j = jpeg(s, p.q), r = rle(j.g, w);
+  let m = 0; for (let i = 0; i < N; i++) m += (j.g[i] - cl(Math.round(j.o[i]))) ** 2; m /= N;
+  const ps = m ? (10 * Math.log10(65025 / m)).toFixed(1) : 'tak hingga';
+  const kb = b => (b / 1024).toFixed(1) + ' KB';
+  return [
+    ['JPEG (DCT+Kuantisasi, Q=' + p.q + '): ~' + kb(j.bytes) + ', rasio ' + (N / j.bytes).toFixed(1) + ':1, PSNR ' + ps + ' dB', fg(j.o, w, h)],
+    ['RLE (lossless): ' + kb(r) + ', rasio ' + (N / r).toFixed(2) + ':1, MSE 0 (sama persis)', fg(j.g, w, h)]
+  ];
+}
+
+
+const TABS = {
+  'Konversi Warna': [
+    { n: 'RGB ke Grayscale', eq: 'Y = 0,299 R + 0,587 G + 0,114 B', f: s => g3(s) },
+    { n: 'RGB ke Biner (Thresholding)', p: [['T', 'Threshold', 0, 255, 128, 1]],
+      eq: 'g(x,y) = 255 jika Y(x,y) >= T, selain itu 0', f: (s, p) => gray(s, y => y >= p.T ? 255 : 0) },
+    { n: 'RGB ke HSV', eq: 'V = max(R,G,B); S = (max-min)/max; H dari posisi warna dominan (0-360 derajat). Ditampilkan per kanal (diskalakan 0-255).',
+      f: s => [['Kanal H', ch(s, hsv, 0)], ['Kanal S', ch(s, hsv, 1)], ['Kanal V', ch(s, hsv, 2)]] },
+    { n: 'RGB ke YCbCr', eq: 'Y = 0,299R+0,587G+0,114B; Cb = 128 - 0,1687R - 0,3313G + 0,5B; Cr = 128 + 0,5R - 0,4187G - 0,0813B',
+      f: s => [['Kanal Y', ch(s, ycc, 0)], ['Kanal Cb', ch(s, ycc, 1)], ['Kanal Cr', ch(s, ycc, 2)]] }
+  ],
+  'Operasi Piksel': [
+    { n: 'Penjumlahan (A + B)', b: 1, eq: 'g = A + B (dipotong ke 0-255)', f: (s, p, t) => two(s, t, (a, b) => a + b) },
+    { n: 'Pengurangan (A - B)', b: 1, eq: 'g = A - B (dipotong ke 0-255)', f: (s, p, t) => two(s, t, (a, b) => a - b) },
+    { n: 'Perkalian (A x B)', b: 1, eq: 'g = A x B / 255', f: (s, p, t) => two(s, t, (a, b) => a * b / 255) },
+    { n: 'Pembagian (A / B)', b: 1, p: [['k', 'Skala k', 1, 255, 64, 1]], eq: 'g = k x A / max(B,1)', f: (s, p, t) => two(s, t, (a, b) => p.k * a / (b || 1)) },
+    { n: 'Logika AND', b: 1, eq: 'g = A AND B (bitwise per kanal)', f: (s, p, t) => two(s, t, (a, b) => a & b) },
+    { n: 'Logika OR', b: 1, eq: 'g = A OR B (bitwise per kanal)', f: (s, p, t) => two(s, t, (a, b) => a | b) },
+    { n: 'Logika XOR', b: 1, eq: 'g = A XOR B (bitwise per kanal)', f: (s, p, t) => two(s, t, (a, b) => a ^ b) },
+    { n: 'Logika NOT', eq: 'g = 255 - A (bitwise NOT 8 bit)', f: s => map(s, (r, g, b) => [255 - r, 255 - g, 255 - b]) },
+    { n: 'Brightness', p: [['b', 'Beta', -255, 255, 50, 1]], eq: 'g = f + beta', f: (s, p) => map(s, (r, g, b) => [r + p.b, g + p.b, b + p.b]) },
+    { n: 'Contrast', p: [['a', 'Alfa', .1, 3, 1.5, .1]], eq: 'g = alfa x (f - 128) + 128', f: (s, p) => map(s, (r, g, b) => [r, g, b].map(v => p.a * (v - 128) + 128)) },
+    { n: 'Image Negative', eq: 'g = 255 - f', f: s => map(s, (r, g, b) => [255 - r, 255 - g, 255 - b]) },
+    { n: 'Global Thresholding', p: [['T', 'Threshold', 0, 255, 128, 1]], eq: 'Satu nilai T untuk seluruh citra', f: (s, p) => gray(s, y => y >= p.T ? 255 : 0) },
+    { n: 'Adaptive Thresholding', p: [['n', 'Ukuran blok (ganjil)', 3, 51, 15, 2], ['C', 'Konstanta C', -20, 40, 8, 1]],
+      eq: 'T(x,y) = rata-rata blok n x n di sekitar piksel - C', f: (s, p) => adapt(s, p.n, p.C) }
+  ],
+  'Histogram': [
+    { n: 'Analisis Histogram (lihat grafik)', eq: 'h(r) = jumlah piksel berintensitas r; histogram ternormalisasi p(r) = h(r) / (M x N). Ganti mode di kotak "Tampilan histogram".', f: s => s },
+    { n: 'Histogram Stretching', p: [['pc', 'Potong ujung (%)', 0, 20, 1, .5]], eq: 's = (r - rmin) x 255 / (rmax - rmin), per kanal RGB', f: (s, p) => stretch(s, p.pc) },
+    { n: 'Histogram Matching (acuan: Citra B)', b: 1, eq: 'Cari s sehingga CDF_B(s) >= CDF_A(r), per kanal RGB', f: (s, p, t) => match(s, t) }
+  ],
+  'Transformasi Geometri': [
+    { n: 'Translasi', p: [['tx', 'Geser X', -200, 200, 40, 1], ['ty', 'Geser Y', -200, 200, 20, 1]], eq: "x' = x + tx; y' = y + ty", f: (s, p) => geo(s, x => x.translate(p.tx, p.ty)) },
+    { n: 'Rotasi', p: [['d', 'Sudut (derajat)', -180, 180, 30, 1]], eq: "x' = x cos t - y sin t; y' = x sin t + y cos t (pusat citra)", f: (s, p) => geo(s, (x, w, h) => { x.translate(w / 2, h / 2); x.rotate(p.d * Math.PI / 180); x.translate(-w / 2, -h / 2); }) },
+    { n: 'Scaling', p: [['sx', 'Skala X', .2, 2, 1.5, .1], ['sy', 'Skala Y', .2, 2, 1.5, .1]], eq: "x' = sx . x; y' = sy . y (pusat citra)", f: (s, p) => geo(s, (x, w, h) => { x.translate(w / 2, h / 2); x.scale(p.sx, p.sy); x.translate(-w / 2, -h / 2); }) },
+    { n: 'Flipping Horizontal', eq: "x' = lebar - x", f: s => geo(s, (x, w) => { x.translate(w, 0); x.scale(-1, 1); }) },
+    { n: 'Flipping Vertikal', eq: "y' = tinggi - y", f: s => geo(s, (x, w, h) => { x.translate(0, h); x.scale(1, -1); }) },
+    { n: 'Flipping Horizontal + Vertikal', eq: "x' = lebar - x; y' = tinggi - y", f: s => geo(s, (x, w, h) => { x.translate(w, h); x.scale(-1, -1); }) }
+  ],
+  'Perbaikan Citra': [
+    { n: 'Bandingkan: Gamma vs Histogram Equalization', p: [['g', 'Gamma', .2, 3, .5, .05], ['c', 'Konstanta c', .5, 1.5, 1, .05]],
+      eq: 'Gamma: s = 255 x c x (r/255)^gamma. Equalization: s = 255 x CDF(r), dihitung pada kanal luminans Y.',
+      f: (s, p) => [['Gamma Correction (gamma=' + p.g + ')', gamma(s, p)], ['Histogram Equalization', heq(s)]] },
+    { n: 'Gamma Correction saja', p: [['g', 'Gamma', .2, 3, .5, .05], ['c', 'Konstanta c', .5, 1.5, 1, .05]],
+      eq: 'gamma < 1 mencerahkan citra gelap; gamma > 1 menggelapkan citra yang terlalu terang.', f: (s, p) => gamma(s, p) },
+    { n: 'Histogram Equalization saja', eq: 'Meratakan distribusi intensitas sehingga kontras global meningkat.', f: s => heq(s) }
+  ],
+  'Pemampatan Citra': [
+    { n: 'Bandingkan: JPEG (lossy) vs RLE (lossless)', p: [['q', 'Kualitas JPEG', 1, 100, 30, 1]],
+      eq: 'Ukuran asli = lebar x tinggi byte (grayscale 8 bit). JPEG: DCT blok 8x8, kuantisasi F/Q, ukuran = estimasi entropi koefisien. RLE: (nilai, jumlah) = 2 byte per run. PSNR = 10 log10(255^2 / MSE).',
+      f: (s, p) => compare(s, p) }
+  ]
+};
+
+
+let tab = Object.keys(TABS)[0];
+function drawH(c, s, m) {
+  const x = c.getContext('2d'), W = c.width, H = c.height, N = s.width * s.height;
+  x.clearRect(0, 0, W, H);
+  const ks = m == 'rgb' ? [0, 1, 2] : [3], cols = ['#d33', '#2a2', '#33d', '#333'];
+  const hh = ks.map(k => hist(s, k)), mx = Math.max(1, ...hh.flat());
+  ks.forEach((k, j) => {
+    x.fillStyle = cols[k]; x.globalAlpha = m == 'rgb' ? .55 : 1;
+    hh[j].forEach((v, i) => { const h = v / mx * (H - 14); x.fillRect(i * W / 256, H - h, W / 256 + .5, h); });
+  });
+  x.globalAlpha = 1; x.fillStyle = '#555'; x.font = '11px sans-serif';
+  x.fillText(m == 'norm' ? 'p maks = ' + (mx / N).toFixed(4) : 'h maks = ' + mx, 4, 11);
+}
+function stats(s) {
+  const h = hist(s, 3), t = h.reduce((a, b) => a + b, 0) || 1;
+  let m = 0, e = 0; h.forEach((v, i) => m += i * v / t);
+  let sd = 0; h.forEach((v, i) => { sd += (i - m) ** 2 * v / t; if (v) e -= v / t * Math.log2(v / t); });
+  return 'Rata-rata ' + m.toFixed(1) + ' | Std (kontras) ' + Math.sqrt(sd).toFixed(1) + ' | Entropi ' + e.toFixed(2);
+}
+function show(list) {
+  const out = $('out'); out.innerHTML = '';
+  list.forEach(([title, img]) => {
+    const d = document.createElement('div'); d.className = 'card';
+    const h = document.createElement('h3'); h.textContent = title;
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; c.getContext('2d').putImageData(img, 0, 0);
+    const hc = document.createElement('canvas'); hc.className = 'h'; hc.width = 256; hc.height = 90; drawH(hc, img, $('hm').value);
+    const st = document.createElement('div'); st.className = 'st'; st.textContent = stats(img);
+    d.append(h, c, hc, st); out.appendChild(d);
+  });
+}
+const msg = t => $('out').innerHTML = '<div class="msg">' + t + '</div>';
+const curOp = () => TABS[tab][$('op').selectedIndex];
+
+function run() {
+  if (!A) return msg('Unggah Citra 1 untuk memulai.');
+  const op = curOp();
+  if (op.b && !B) return msg('Metode ini memerlukan Citra 2. Unggah Citra B di bagian atas.');
+  const p = {};
+  (op.p || []).forEach(q => p[q[0]] = parseFloat($('p_' + q[0]).value));
+  const s = getA(), r = op.f(s, p, op.b ? getB() : null);
+  show([['Citra Asli (1)', s]].concat(r instanceof ImageData ? [[op.n, r]] : r));
+}
+function buildOps() {
+  const sel = $('op'); sel.innerHTML = '';
+  TABS[tab].forEach(o => sel.add(new Option(o.n)));
+  buildParams();
+}
+function buildParams() {
+  const op = curOp(), box = $('ps'); box.innerHTML = '';
+  (op.p || []).forEach(([id, lb, mn, mx, v, st]) => {
+    const l = document.createElement('label');
+    l.innerHTML = lb + ': <input type="range" id="p_' + id + '" min="' + mn + '" max="' + mx + '" step="' + st + '" value="' + v + '"> <b id="v_' + id + '">' + v + '</b>';
+    box.appendChild(l);
+    l.querySelector('input').oninput = e => { $('v_' + id).textContent = e.target.value; run(); };
+  });
+  $('eq').textContent = op.eq || '';
+  run();
+}
+Object.keys(TABS).forEach(t => {
+  const b = document.createElement('button'); b.textContent = t;
+  b.onclick = () => { tab = t; [...$('tabs').children].forEach(x => x.classList.toggle('on', x == b)); buildOps(); };
+  $('tabs').appendChild(b);
+});
+$('tabs').children[0].classList.add('on');
+$('op').onchange = buildParams;
+$('hm').onchange = run;
+buildOps();
+</script>
+</body>
+</html>
